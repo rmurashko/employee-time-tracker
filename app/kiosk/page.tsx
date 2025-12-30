@@ -3,10 +3,12 @@
 import BigClock from "@/components/BigClock";
 import PageShell from "@/components/PageShell";
 import AppHeader from "@/components/AppHeader";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 
 type Employee = { id: number; full_name: string };
+
+type Msg = { text: string; type: "success" | "error" | "info" } | null;
 
 export default function KioskPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -14,108 +16,79 @@ export default function KioskPage() {
   const [pin, setPin] = useState("");
   const [break1, setBreak1] = useState(0);
   const [break2, setBreak2] = useState(0);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<Msg>(null);
   const [loading, setLoading] = useState(false);
 
-  const IDLE_MS = 60_000;
+  const IDLE_MS = 60_000; // 60 seconds
 
   const [status, setStatus] = useState<{
     clocked_in: boolean;
     clock_in: string | null;
   } | null>(null);
 
-  const styles = useMemo(() => {
-    const navy = "#0b1f3a";
-    const silver = "rgba(192,192,192,0.55)";
+  // NEW: refs for better kiosk flow
+  const pinRef = useRef<HTMLInputElement>(null);
 
-    const card: React.CSSProperties = {
-      marginTop: 10,
-      background: "linear-gradient(180deg, rgba(255,255,255,0.96), rgba(255,255,255,0.90))",
-      border: "1px solid rgba(255,255,255,0.18)",
-      borderRadius: 18,
-      padding: 16,
-      boxShadow: "0 22px 50px rgba(0,0,0,0.22)",
-      backdropFilter: "blur(10px)",
-    };
+  // NEW: shake + reset overlay
+  const [shake, setShake] = useState(false);
+  const [resetCountdown, setResetCountdown] = useState<number | null>(null);
 
-    const sectionTitle: React.CSSProperties = {
-      fontWeight: 1000,
-      fontSize: 14,
-      letterSpacing: 0.3,
-      color: navy,
-    };
+  const card: React.CSSProperties = {
+    marginTop: 16,
+    background: "rgba(255,255,255,0.92)",
+    border: "1px solid rgba(11,31,58,0.12)",
+    borderRadius: 18,
+    padding: 16,
+    boxShadow: "0 10px 22px rgba(0,0,0,0.06)",
+    backdropFilter: "blur(6px)",
+  };
 
-    const label: React.CSSProperties = { fontWeight: 900, color: navy };
+  const label: React.CSSProperties = { fontWeight: 800, color: "#0b1f3a" };
 
-    const input: React.CSSProperties = {
-      width: "100%",
-      padding: 12,
-      marginTop: 8,
-      fontSize: 16,
-      borderRadius: 12,
-      border: "1px solid rgba(11,31,58,0.18)",
-      background: "rgba(255,255,255,0.98)",
-      color: navy,
-      outline: "none",
-      boxShadow: "0 1px 0 rgba(255,255,255,0.35) inset",
-    };
+  const input: React.CSSProperties = {
+    width: "100%",
+    padding: 12,
+    marginTop: 8,
+    fontSize: 16,
+    borderRadius: 12,
+    border: "1px solid rgba(11,31,58,0.18)",
+    outline: "none",
+    background: "rgba(255,255,255,0.95)",
+    color: "#0b1f3a",
+  };
 
-    const btnBase: React.CSSProperties = {
-      flex: 1,
-      padding: 14,
-      fontWeight: 1000,
-      fontSize: 16,
-      borderRadius: 14,
-      border: `1px solid rgba(11,31,58,0.22)`,
-      background: "rgba(255,255,255,0.96)",
-      color: navy,
-      cursor: "pointer",
-      boxShadow: "0 10px 20px rgba(0,0,0,0.10)",
-    };
+  const btn: React.CSSProperties = {
+    flex: 1,
+    padding: 14,
+    fontWeight: 900,
+    fontSize: 16,
+    borderRadius: 14,
+    border: "1px solid rgba(11,31,58,0.18)",
+    background: "white",
+    color: "#0b1f3a",
+    cursor: "pointer",
+  };
 
-    const btnPrimary: React.CSSProperties = {
-      ...btnBase,
-      background: "linear-gradient(180deg, #0b1f3a, #071428)",
-      color: "white",
-      border: "1px solid rgba(255,255,255,0.18)",
-      boxShadow: "0 16px 30px rgba(11,31,58,0.35)",
-    };
+  const btnPrimary: React.CSSProperties = {
+    ...btn,
+    background: "linear-gradient(180deg, #0b1f3a, #08162a)",
+    color: "white",
+    border: "1px solid #0b1f3a",
+  };
 
-    const btnDisabled: React.CSSProperties = {
-      opacity: 0.55,
-      cursor: "not-allowed",
-      boxShadow: "none",
-    };
+  function vibrate(pattern: number | number[]) {
+    try {
+      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        // @ts-ignore
+        navigator.vibrate(pattern);
+      }
+    } catch {}
+  }
 
-    const badge: React.CSSProperties = {
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 8,
-      padding: "6px 10px",
-      borderRadius: 999,
-      border: `1px solid rgba(11,31,58,0.18)`,
-      background: "rgba(255,255,255,0.85)",
-      color: navy,
-      fontWeight: 900,
-      fontSize: 12,
-    };
-
-    const hint: React.CSSProperties = {
-      marginTop: 10,
-      opacity: 0.85,
-      fontSize: 13,
-      color: "rgba(11,31,58,0.85)",
-    };
-
-    const divider: React.CSSProperties = {
-      height: 1,
-      width: "100%",
-      background: `linear-gradient(90deg, transparent, ${silver}, transparent)`,
-      margin: "14px 0",
-    };
-
-    return { card, sectionTitle, label, input, btnBase, btnPrimary, btnDisabled, badge, hint, divider };
-  }, []);
+  function triggerShake() {
+    setShake(true);
+    setTimeout(() => setShake(false), 420);
+  }
 
   function resetKiosk() {
     setEmployeeId("");
@@ -124,9 +97,30 @@ export default function KioskPage() {
     setBreak2(0);
     setMsg(null);
     setStatus(null);
+    setResetCountdown(null);
   }
 
-  // Idle auto-reset
+  function startResetOverlay(seconds = 2) {
+    setResetCountdown(seconds);
+    const interval = setInterval(() => {
+      setResetCountdown((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    // reset after overlay finishes
+    setTimeout(() => {
+      clearInterval(interval);
+      resetKiosk();
+    }, seconds * 1000 + 250);
+  }
+
+  // ✅ Idle auto-reset
   useEffect(() => {
     let t: ReturnType<typeof setTimeout> | null = null;
 
@@ -136,7 +130,6 @@ export default function KioskPage() {
     };
 
     bump();
-
     const events = ["mousemove", "mousedown", "keydown", "touchstart", "scroll"];
     events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
 
@@ -147,7 +140,6 @@ export default function KioskPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load employees
   useEffect(() => {
     (async () => {
       const { data, error } = await supabase
@@ -156,10 +148,18 @@ export default function KioskPage() {
         .eq("is_active", true)
         .order("full_name", { ascending: true });
 
-      if (error) setMsg(error.message);
+      if (error) setMsg({ text: error.message, type: "error" });
       else setEmployees(data ?? []);
     })();
   }, []);
+
+  // NEW: when name is selected, auto-focus PIN
+  useEffect(() => {
+    if (typeof employeeId === "number" && employeeId > 0) {
+      // small delay so mobile keyboard behaves nicely
+      setTimeout(() => pinRef.current?.focus(), 50);
+    }
+  }, [employeeId]);
 
   async function checkStatus(empId: number, empPin: string) {
     const res = await fetch("/api/kiosk/status", {
@@ -181,16 +181,20 @@ export default function KioskPage() {
     });
   }
 
+  // auto-check status when PIN complete
   useEffect(() => {
-    if (typeof employeeId === "number" && pin.length === 4) checkStatus(employeeId, pin);
-    else setStatus(null);
+    if (typeof employeeId === "number" && pin.length === 4) {
+      checkStatus(employeeId, pin);
+    } else {
+      setStatus(null);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employeeId, pin]);
 
   async function clockIn() {
     setMsg(null);
-    if (!employeeId) return setMsg("Select your name.");
-    if (pin.length !== 4) return setMsg("Enter your 4-digit PIN.");
+    if (!employeeId) return setMsg({ text: "Select your name.", type: "error" });
+    if (pin.length !== 4) return setMsg({ text: "Enter your 4-digit PIN.", type: "error" });
 
     setLoading(true);
     const res = await fetch("/api/kiosk/clock-in", {
@@ -201,18 +205,30 @@ export default function KioskPage() {
     const json = await res.json();
     setLoading(false);
 
-    if (!res.ok) setMsg(json.error || "Clock in failed");
-    else {
-      setMsg("Clocked in ✅");
-      setStatus({ clocked_in: true, clock_in: new Date().toISOString() });
-      setTimeout(() => resetKiosk(), 1500);
+    if (!res.ok) {
+      setMsg({ text: json.error || "Clock in failed", type: "error" });
+      vibrate([120, 60, 120]);
+      triggerShake();
+      return;
     }
+
+    setMsg({ text: "Clocked in ✅", type: "success" });
+    vibrate(25);
+    setStatus({ clocked_in: true, clock_in: new Date().toISOString() });
+
+    // keep breaks cleared
+    setPin("");
+    setBreak1(0);
+    setBreak2(0);
+
+    // NEW: overlay + reset
+    startResetOverlay(2);
   }
 
   async function clockOut() {
     setMsg(null);
-    if (!employeeId) return setMsg("Select your name.");
-    if (pin.length !== 4) return setMsg("Enter your 4-digit PIN.");
+    if (!employeeId) return setMsg({ text: "Select your name.", type: "error" });
+    if (pin.length !== 4) return setMsg({ text: "Enter your 4-digit PIN.", type: "error" });
 
     setLoading(true);
     const res = await fetch("/api/kiosk/clock-out", {
@@ -228,165 +244,223 @@ export default function KioskPage() {
     const json = await res.json();
     setLoading(false);
 
-    if (!res.ok) setMsg(json.error || "Clock out failed");
-    else {
-      setMsg("Clocked out ✅");
-      setStatus({ clocked_in: false, clock_in: null });
-      setTimeout(() => resetKiosk(), 1500);
+    if (!res.ok) {
+      setMsg({ text: json.error || "Clock out failed", type: "error" });
+      vibrate([120, 60, 120]);
+      triggerShake();
+      return;
     }
+
+    setMsg({ text: "Clocked out ✅", type: "success" });
+    vibrate(25);
+    setStatus({ clocked_in: false, clock_in: null });
+
+    setPin("");
+    setBreak1(0);
+    setBreak2(0);
+
+    // NEW: overlay + reset
+    startResetOverlay(2);
   }
 
-  const canSubmit = !!employeeId && pin.length === 4 && !loading;
+  // NEW: Enter-to-submit (chooses Clock In vs Clock Out based on status)
+  function onPinKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Enter") return;
+    if (loading) return;
+    if (!employeeId || pin.length !== 4) return;
+
+    if (status?.clocked_in) clockOut();
+    else clockIn();
+  }
+
+  const bannerStyle: React.CSSProperties = (() => {
+    if (!msg) return {};
+    if (msg.type === "success") {
+      return {
+        background: "rgba(16,185,129,0.12)",
+        border: "1px solid rgba(16,185,129,0.35)",
+        color: "#065f46",
+      };
+    }
+    if (msg.type === "error") {
+      return {
+        background: "rgba(239,68,68,0.10)",
+        border: "1px solid rgba(239,68,68,0.35)",
+        color: "#7f1d1d",
+      };
+    }
+    return {
+      background: "rgba(11,31,58,0.06)",
+      border: "1px solid rgba(11,31,58,0.12)",
+      color: "#0b1f3a",
+    };
+  })();
 
   return (
     <PageShell>
       <AppHeader title="Time Clock" subtitle="Name + PIN · Clock in/out · Breaks" />
 
-      <div style={{ maxWidth: 620, margin: "0 auto" }}>
+      <div style={{ maxWidth: 560, margin: "0 auto" }}>
         <BigClock />
+      </div>
 
-        <div style={styles.card}>
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <div style={styles.sectionTitle}>KIOSK</div>
+      <div style={{ ...card, maxWidth: 560, marginLeft: "auto", marginRight: "auto", position: "relative" }}>
+        {/* NEW: Reset overlay */}
+        {resetCountdown !== null && resetCountdown > 0 && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              borderRadius: 18,
+              background: "rgba(11,31,58,0.55)",
+              backdropFilter: "blur(3px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 20,
+              color: "white",
+              fontWeight: 900,
+              fontSize: 18,
+              textAlign: "center",
+              padding: 16,
+            }}
+          >
+            Resetting in {resetCountdown}…
+          </div>
+        )}
 
-            {status && (
-              <div style={styles.badge}>
-                {status.clocked_in ? "● CLOCKED IN" : "○ NOT CLOCKED IN"}
-              </div>
-            )}
+        <div style={{ display: "grid", gap: 12 }}>
+          <div>
+            <label style={label}>Select your name</label>
+            <select
+              value={employeeId}
+              onChange={(e) => setEmployeeId(e.target.value ? Number(e.target.value) : "")}
+              style={input}
+              disabled={loading || resetCountdown !== null}
+            >
+              <option value="">-- Choose --</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.full_name}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div style={styles.divider} />
-
-          <div style={{ display: "grid", gap: 12 }}>
-            <div>
-              <label style={styles.label}>Select your name</label>
-              <select
-                value={employeeId}
-                onChange={(e) => setEmployeeId(e.target.value ? Number(e.target.value) : "")}
-                style={styles.input}
-              >
-                <option value="">-- Choose --</option>
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.full_name}
-                  </option>
-                ))}
-              </select>
+          <div style={{ animation: shake ? "shake 0.35s ease-in-out" : undefined }}>
+            <label style={label}>PIN</label>
+            <input
+              ref={pinRef}
+              value={pin}
+              onKeyDown={onPinKeyDown}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              inputMode="numeric"
+              placeholder="4-digit PIN"
+              style={input}
+              disabled={loading || resetCountdown !== null}
+            />
+            <div style={{ marginTop: 6, fontSize: 12, opacity: 0.7 }}>
+              Tip: Press <b>Enter</b> to submit.
             </div>
+          </div>
 
-            <div>
-              <label style={styles.label}>PIN</label>
-              <input
-                value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                inputMode="numeric"
-                placeholder="4-digit PIN"
-                style={styles.input}
-              />
-            </div>
-
-            {status && (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 14,
-                  border: "1px solid rgba(11,31,58,0.14)",
-                  background: status.clocked_in
-                    ? "linear-gradient(180deg, rgba(16,185,129,0.10), rgba(255,255,255,0.80))"
-                    : "linear-gradient(180deg, rgba(148,163,184,0.10), rgba(255,255,255,0.80))",
-                  color: "#0b1f3a",
-                }}
-              >
-                {status.clocked_in ? (
-                  <div style={{ fontWeight: 1000 }}>
-                    Status: CLOCKED IN ✅
-                    <div style={{ fontWeight: 800, marginTop: 6, opacity: 0.85 }}>
-                      Since: {new Date(status.clock_in as string).toLocaleString()}
-                    </div>
-                  </div>
-                ) : (
-                  <div style={{ fontWeight: 1000 }}>Status: NOT CLOCKED IN</div>
-                )}
-              </div>
-            )}
-
-            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-              <button
-                onClick={clockIn}
-                disabled={!canSubmit}
-                style={{ ...styles.btnPrimary, ...(canSubmit ? {} : styles.btnDisabled) }}
-              >
-                Clock In
-              </button>
-              <button
-                onClick={clockOut}
-                disabled={!canSubmit}
-                style={{ ...styles.btnBase, ...(canSubmit ? {} : styles.btnDisabled) }}
-              >
-                Clock Out
-              </button>
-            </div>
-
+          {status && (
             <div
               style={{
                 padding: 12,
-                borderRadius: 14,
-                border: "1px solid rgba(11,31,58,0.14)",
-                background: "rgba(255,255,255,0.86)",
+                border: "1px solid rgba(11,31,58,0.12)",
+                borderRadius: 12,
+                background: status.clocked_in ? "rgba(16,185,129,0.12)" : "rgba(148,163,184,0.10)",
+                color: "#0b1f3a",
               }}
             >
-              <div style={{ fontWeight: 1000, color: "#0b1f3a" }}>Breaks (choose when clocking out)</div>
-
-              <div style={{ display: "flex", gap: 12, marginTop: 10, flexWrap: "wrap" }}>
-                <div style={{ flex: 1, minWidth: 220 }}>
-                  <label style={{ fontWeight: 900, color: "#0b1f3a" }}>Break 1</label>
-                  <select
-                    value={break1}
-                    onChange={(e) => setBreak1(Number(e.target.value))}
-                    style={{ ...styles.input, marginTop: 6 }}
-                  >
-                    <option value={0}>No break</option>
-                    <option value={15}>15 minutes</option>
-                    <option value={30}>30 minutes</option>
-                  </select>
+              {status.clocked_in ? (
+                <div style={{ fontWeight: 900 }}>
+                  Status: CLOCKED IN ✅
+                  <div style={{ fontWeight: 600, marginTop: 6 }}>
+                    Since: {new Date(status.clock_in as string).toLocaleString()}
+                  </div>
                 </div>
+              ) : (
+                <div style={{ fontWeight: 900 }}>Status: NOT CLOCKED IN</div>
+              )}
+            </div>
+          )}
 
-                <div style={{ flex: 1, minWidth: 220 }}>
-                  <label style={{ fontWeight: 900, color: "#0b1f3a" }}>Break 2</label>
-                  <select
-                    value={break2}
-                    onChange={(e) => setBreak2(Number(e.target.value))}
-                    style={{ ...styles.input, marginTop: 6 }}
-                  >
-                    <option value={0}>No break</option>
-                    <option value={15}>15 minutes</option>
-                    <option value={30}>30 minutes</option>
-                  </select>
-                </div>
-              </div>
+          <div style={{ display: "flex", gap: 12 }}>
+            <button onClick={clockIn} disabled={loading || resetCountdown !== null} style={btnPrimary}>
+              Clock In
+            </button>
+            <button onClick={clockOut} disabled={loading || resetCountdown !== null} style={btn}>
+              Clock Out
+            </button>
+          </div>
+
+          <div style={{ padding: 12, border: "1px solid rgba(11,31,58,0.12)", borderRadius: 12 }}>
+            <div style={{ fontWeight: 900, marginBottom: 10, color: "#0b1f3a" }}>
+              Breaks (choose when clocking out)
             </div>
 
-            {msg && (
-              <div
-                style={{
-                  fontWeight: 900,
-                  padding: 12,
-                  borderRadius: 14,
-                  background: "rgba(11,31,58,0.06)",
-                  border: "1px solid rgba(11,31,58,0.14)",
-                  color: "#0b1f3a",
-                }}
-              >
-                {msg}
+            <div style={{ display: "flex", gap: 12 }}>
+              <div style={{ flex: 1 }}>
+                <label style={{ color: "#0b1f3a" }}>Break 1</label>
+                <select
+                  value={break1}
+                  onChange={(e) => setBreak1(Number(e.target.value))}
+                  style={{ ...input, marginTop: 6 }}
+                  disabled={loading || resetCountdown !== null}
+                >
+                  <option value={0}>No break</option>
+                  <option value={15}>15 minutes</option>
+                  <option value={30}>30 minutes</option>
+                </select>
               </div>
-            )}
 
-            <div style={styles.hint}>
-              Shared kiosk safety: the page auto-resets after <b>{Math.round(IDLE_MS / 1000)}</b>s of inactivity.
+              <div style={{ flex: 1 }}>
+                <label style={{ color: "#0b1f3a" }}>Break 2</label>
+                <select
+                  value={break2}
+                  onChange={(e) => setBreak2(Number(e.target.value))}
+                  style={{ ...input, marginTop: 6 }}
+                  disabled={loading || resetCountdown !== null}
+                >
+                  <option value={0}>No break</option>
+                  <option value={15}>15 minutes</option>
+                  <option value={30}>30 minutes</option>
+                </select>
+              </div>
             </div>
           </div>
+
+          {msg && (
+            <div
+              style={{
+                fontWeight: 900,
+                padding: 12,
+                borderRadius: 12,
+                ...bannerStyle,
+              }}
+            >
+              {msg.text}
+            </div>
+          )}
+
+          <div style={{ opacity: 0.75, fontSize: 13, color: "#0b1f3a" }}>
+            Use this page on the shared computer: <b>/kiosk</b>
+          </div>
         </div>
+
+        {/* inline keyframes for shake */}
+        <style jsx>{`
+          @keyframes shake {
+            0% { transform: translateX(0); }
+            20% { transform: translateX(-6px); }
+            40% { transform: translateX(6px); }
+            60% { transform: translateX(-4px); }
+            80% { transform: translateX(4px); }
+            100% { transform: translateX(0); }
+          }
+        `}</style>
       </div>
     </PageShell>
   );
